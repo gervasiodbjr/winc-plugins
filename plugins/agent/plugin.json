@@ -91,6 +91,91 @@
         "description": "%setting.conciseChat.description%",
         "type": "boolean",
         "default": false
+      },
+      {
+        "key": "envPath",
+        "title": "%setting.envPath.title%",
+        "description": "%setting.envPath.description%",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "claudeCodeExecutable",
+        "title": "%setting.claudeCodeExecutable.title%",
+        "description": "%setting.claudeCodeExecutable.description%",
+        "type": "file",
+        "default": ""
+      },
+      {
+        "key": "codexPath",
+        "title": "%setting.codexPath.title%",
+        "description": "%setting.codexPath.description%",
+        "type": "file",
+        "default": ""
+      },
+      {
+        "key": "claudeConfigDir",
+        "title": "%setting.claudeConfigDir.title%",
+        "description": "%setting.claudeConfigDir.description%",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "codexHome",
+        "title": "%setting.codexHome.title%",
+        "description": "%setting.codexHome.description%",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "geminiCliHome",
+        "title": "%setting.geminiCliHome.title%",
+        "description": "%setting.geminiCliHome.description%",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "envHome",
+        "title": "%setting.envHome.title%",
+        "description": "%setting.envHome.description%",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "envUserProfile",
+        "title": "%setting.envUserProfile.title%",
+        "description": "%setting.envUserProfile.description%",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "envAppData",
+        "title": "%setting.envAppData.title%",
+        "description": "%setting.envAppData.description%",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "envLocalAppData",
+        "title": "%setting.envLocalAppData.title%",
+        "description": "%setting.envLocalAppData.description%",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "envFile",
+        "title": "%setting.envFile.title%",
+        "description": "%setting.envFile.description%",
+        "type": "file",
+        "default": ""
+      },
+      {
+        "key": "envVars",
+        "title": "%setting.envVars.title%",
+        "description": "%setting.envVars.description%",
+        "type": "string",
+        "default": "",
+        "placeholder": "KEY=value; OTHER=value"
       }
     ],
     "menus": [

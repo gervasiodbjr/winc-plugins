@@ -72,6 +72,7 @@ fn split_target(target: &str) -> (String, Option<u16>) {
 /// `wait`.
 pub fn output_within(command: &mut Command, wait: Duration) -> Option<String> {
     hide_console(command);
+    crate::env::apply_command(command);
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -128,7 +129,7 @@ fn filled_options(target: &str) -> Vec<String> {
     if !valid_host(&host) {
         return Vec::new();
     }
-    let mut command = Command::new("ssh");
+    let mut command = Command::new(agents::found("ssh"));
     if let Some(port) = port {
         command.arg("-p").arg(port.to_string());
     }
@@ -173,7 +174,7 @@ fn control_path() -> Option<String> {
     if !cfg!(unix) {
         return None;
     }
-    let dir = std::path::PathBuf::from(std::env::var_os("HOME")?).join(".ssh");
+    let dir = std::path::PathBuf::from(crate::env::var_os("HOME")?).join(".ssh");
     let text = dir.to_str()?;
     // A socket address holds at most 104 bytes on the supported systems.
     (text.len() + 1 + 62 < 104 && dir.is_dir())
@@ -223,7 +224,7 @@ fn read_path(target: &str) {
         return;
     }
     let script = format!("echo '{MARK}'; printenv PATH");
-    let mut command = Command::new("ssh");
+    let mut command = Command::new(agents::found("ssh"));
     command.args(ssh_args(target, false, "-l -i", &script));
     let path = output_within(&mut command, PATH_WAIT).and_then(|out| {
         let (_, path) = out.split_once(&format!("{MARK}\n"))?;
@@ -302,7 +303,7 @@ pub fn wrap(target: &str, dir: &str, launch: &Launch) -> Launch {
     script.push_str(&format!("set -- {} || exit\n{RUN}", words.join(" ")));
     let (program, args) = invocation(target, false, &script);
     Launch {
-        program: program.to_owned(),
+        program: agents::found(program),
         args,
         env: Vec::new(),
         input,
@@ -351,7 +352,7 @@ pub fn words_argv(
     let line: Vec<String> = words.iter().map(|word| sq(word)).collect();
     let script = terminal_script(dir, env, &line.join(" "));
     let (program, args) = invocation(target, true, &script);
-    std::iter::once(program.to_owned()).chain(args).collect()
+    std::iter::once(agents::found(program)).chain(args).collect()
 }
 
 /// How a remote script ended.
@@ -369,8 +370,9 @@ fn exec(target: &str, script: &str) -> Result<Ended, String> {
         return Err("Invalid SSH host.".to_owned());
     }
     let (program, args) = invocation(target, false, &format!("echo '{MARK}'; {script}"));
-    let mut command = Command::new(program);
+    let mut command = Command::new(agents::found(program));
     hide_console(&mut command);
+    crate::env::apply_command(&mut command);
     if program == "wsl.exe" {
         command.env("WSL_UTF8", "1");
     }
@@ -842,9 +844,8 @@ pub fn prepare(
             return Err(ctx.format(ERROR_NO_DOWNLOAD, &[("name", &agent.name)]));
         }
     };
-    launch
-        .env
-        .extend(agents::key_env(ctx, agent.family, settings)?);
+    crate::env::merge_env(&mut launch.env, crate::env::remote_overrides_for(settings));
+    crate::env::merge_env(&mut launch.env, agents::key_env(ctx, agent.family, settings)?);
     Ok(launch)
 }
 

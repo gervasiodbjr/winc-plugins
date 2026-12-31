@@ -724,7 +724,13 @@ pub fn run_auth_terminal(ctx: &Ctx, at: usize) {
         (state.generation, argv, env, workspace, title)
     };
     page::touch(ctx, &[Dirty::Status]);
-    let env: Vec<(String, String)> = env
+    let mut merged = if workspace.host.is_none() {
+        crate::env::current_overrides()
+    } else {
+        Vec::new()
+    };
+    crate::env::merge_env(&mut merged, env);
+    let env: Vec<(String, String)> = merged
         .into_iter()
         .filter(|(name, _)| {
             !["PATH", "HOME", "USERPROFILE"]

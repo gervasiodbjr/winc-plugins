@@ -73,10 +73,12 @@ impl Handler for Agent {
             "winc/foldersChanged" => ctx.chats().folders = folders(&params),
             "winc/initialize" => {
                 ctx.chats().folders = folders(&params);
+                let settings = Settings::read(&params["settings"]);
+                crate::env::apply(&settings);
                 let memory = Memory::load().unwrap_or_default();
                 let list = agents::with_customs(&ctx, agents::load_list(), &memory);
                 let mut state = ctx.lock();
-                state.settings = Settings::read(&params["settings"]);
+                state.settings = settings;
                 state.workspace = folder(&params["workspace"]);
                 state.provider = memory
                     .provider
@@ -88,6 +90,7 @@ impl Handler for Agent {
             }
             "winc/settingsChanged" => {
                 let settings = Settings::read(&params["settings"]);
+                crate::env::apply(&settings);
                 for chat in chats::all(&ctx) {
                     let mut state = chat.lock();
                     let concise = std::mem::replace(&mut state.settings.concise, settings.concise);

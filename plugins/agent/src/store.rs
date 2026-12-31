@@ -25,9 +25,9 @@ pub(crate) fn temp_suffix() -> String {
 /// to the user, because an update of the plugin replaces the plugin folder.
 pub fn data_dir() -> PathBuf {
     let base = if cfg!(windows) {
-        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+        crate::env::var_os("LOCALAPPDATA").map(PathBuf::from)
     } else {
-        std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache"))
+        crate::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache"))
     };
     base.unwrap_or_else(std::env::temp_dir).join("winc-agent")
 }

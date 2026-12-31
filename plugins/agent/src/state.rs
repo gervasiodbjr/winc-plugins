@@ -28,6 +28,18 @@ pub struct Settings {
     pub gemini_key_file: String,
     /// Whether the chat leaves out thoughts and tool calls.
     pub concise: bool,
+    pub env_path: String,
+    pub claude_code_executable: String,
+    pub codex_path: String,
+    pub claude_config_dir: String,
+    pub codex_home: String,
+    pub gemini_cli_home: String,
+    pub env_home: String,
+    pub env_user_profile: String,
+    pub env_appdata: String,
+    pub env_local_appdata: String,
+    pub env_file: String,
+    pub env_vars: String,
 }
 
 impl Settings {
@@ -38,6 +50,18 @@ impl Settings {
             openai_key_file: text("openaiApiKeyFile"),
             gemini_key_file: text("geminiApiKeyFile"),
             concise: values["conciseChat"].as_bool().unwrap_or_default(),
+            env_path: text("envPath"),
+            claude_code_executable: text("claudeCodeExecutable"),
+            codex_path: text("codexPath"),
+            claude_config_dir: text("claudeConfigDir"),
+            codex_home: text("codexHome"),
+            gemini_cli_home: text("geminiCliHome"),
+            env_home: text("envHome"),
+            env_user_profile: text("envUserProfile"),
+            env_appdata: text("envAppData"),
+            env_local_appdata: text("envLocalAppData"),
+            env_file: text("envFile"),
+            env_vars: text("envVars"),
         }
     }
 }

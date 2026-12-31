@@ -7,6 +7,7 @@ mod chats;
 mod confirm;
 mod context;
 mod diffstat;
+mod env;
 mod files;
 mod folder_server;
 mod history;

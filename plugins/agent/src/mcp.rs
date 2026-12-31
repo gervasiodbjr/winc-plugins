@@ -75,9 +75,9 @@ fn checks() -> MutexGuard<'static, Option<Checks>> {
 /// The file with the servers of the user.
 pub fn file() -> PathBuf {
     let base = if cfg!(windows) {
-        std::env::var_os("APPDATA").map(PathBuf::from)
+        crate::env::var_os("APPDATA").map(PathBuf::from)
     } else {
-        std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config"))
+        crate::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config"))
     };
     let base = base.unwrap_or_else(std::env::temp_dir);
     base.join("winc-agent").join("mcp.json")
@@ -155,7 +155,7 @@ fn resolve(text: &str) -> Result<String, String> {
         let name = &rest[at + 2..end];
         let value = if let Some(path) = name.strip_prefix("file:") {
             let path = match path.strip_prefix("~/") {
-                Some(rest) => std::env::home_dir().unwrap_or_default().join(rest),
+                Some(rest) => crate::env::home_dir().unwrap_or_default().join(rest),
                 None => PathBuf::from(path),
             };
             fs::read_to_string(path)
@@ -166,7 +166,7 @@ fn resolve(text: &str) -> Result<String, String> {
                 Some((name, other)) => (name, Some(other.to_owned())),
                 None => (name, None),
             };
-            std::env::var(name)
+            crate::env::var(name)
                 .ok()
                 .filter(|value| !value.is_empty())
                 .or(other)
@@ -401,13 +401,18 @@ fn check_program(ctx: &Ctx, place: &Workspace, launch: Launch) -> Result<Vec<Str
             remote::wrap(host, &place.path, &launch),
             remote::local_dir(),
         ),
-        None => (
-            Launch {
-                program: agents::found(&launch.program),
-                ..launch
-            },
-            place.path.clone(),
-        ),
+        None => {
+            let mut env = crate::env::current_overrides();
+            crate::env::merge_env(&mut env, launch.env);
+            (
+                Launch {
+                    program: agents::found(&launch.program),
+                    env,
+                    ..launch
+                },
+                place.path.clone(),
+            )
+        }
     };
     let program = launch.program.clone();
     let conn = Connection::spawn(&launch, &cwd, |conn, message| {
@@ -473,7 +478,8 @@ fn post(
         ));
     }
     settings.push_str(&format!("data-raw = {}\n", quoted(&message.to_string())));
-    let mut command = Command::new(agents::command_name("curl"));
+    let mut command = Command::new(agents::found(&agents::command_name("curl")));
+    crate::env::apply_command(&mut command);
     command.args([
         "-sS",
         "-m",

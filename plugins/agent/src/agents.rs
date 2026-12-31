@@ -251,7 +251,7 @@ impl AgentInfo {
 
 /// The folders of the `PATH`. Relative folders are skipped.
 fn path_folders() -> Vec<PathBuf> {
-    std::env::var_os("PATH")
+    crate::env::var_os("PATH")
         .map(|path| {
             std::env::split_paths(&path)
                 .filter(|dir| dir.is_absolute())
@@ -546,9 +546,9 @@ pub fn prepare(
     }
     let mut launch = if is_custom(&agent.id) {
         let mut launch = custom(ctx, &agent.id).map_err(PrepareError::Failed)?;
-        // Windows adds only .exe to a bare name, and npm installs .cmd files.
-        if cfg!(windows)
-            && Path::new(&launch.program).file_name() == Some(OsStr::new(&launch.program))
+        // Resolve bare program names against the effective PATH (settings override terminal PATH),
+        // and on Windows also locate `.cmd` files installed by npm.
+        if Path::new(&launch.program).file_name() == Some(OsStr::new(&launch.program))
             && let Some(program) = program_on_path(&launch.program)
         {
             launch.program = program.to_string_lossy().into_owned();
@@ -564,9 +564,11 @@ pub fn prepare(
             cancelled,
         )?
     };
-    launch
-        .env
-        .extend(key_env(ctx, agent.family, settings).map_err(PrepareError::Failed)?);
+    crate::env::merge_env(&mut launch.env, crate::env::overrides_for(settings));
+    crate::env::merge_env(
+        &mut launch.env,
+        key_env(ctx, agent.family, settings).map_err(PrepareError::Failed)?,
+    );
     Ok(launch)
 }
 
@@ -606,7 +608,8 @@ pub fn key_env(
         None => return Ok(Vec::new()),
     };
     if file.is_empty() {
-        let blank = family == Some(Family::Anthropic);
+        let blank =
+            family == Some(Family::Anthropic) && !crate::env::settings_has(settings, name);
         return Ok(if blank {
             vec![(name.to_owned(), String::new())]
         } else {
@@ -853,6 +856,7 @@ fn run_raw(command: &mut Command) -> std::io::Result<std::process::Output> {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000);
     }
+    crate::env::apply_command(command);
     command.stdin(Stdio::null()).output()
 }
 
@@ -862,7 +866,7 @@ fn run(ctx: &Ctx, command: &mut Command) -> Result<std::process::Output, String>
 }
 
 fn curl_command(url: &str, to: &Path, seconds: &str, limit: &str) -> Command {
-    let mut command = Command::new(command_name("curl"));
+    let mut command = Command::new(found(&command_name("curl")));
     command
         .args(["--fail", "--silent", "--show-error", "--location"])
         .args(["--proto", "=https", "--proto-redir", "=https"])
@@ -1025,7 +1029,7 @@ fn sha256(ctx: &Ctx, file: &Path) -> Result<String, String> {
         &[("sha256sum", &[]), ("shasum", &["-a", "256"])]
     };
     for (program, args) in tools {
-        let mut command = Command::new(program);
+        let mut command = Command::new(found(program));
         command.args(*args).arg(file);
         if cfg!(windows) {
             command.arg("SHA256");
@@ -1291,7 +1295,7 @@ fn install_npm(
     };
     let launch = |folder: &Path| {
         let mut launch = npm_program(folder, package).map(start)?;
-        if let Some(adapter) = adapter(id).filter(|a| std::env::var_os(a.variable).is_none()) {
+        if let Some(adapter) = adapter(id).filter(|a| crate::env::var_os(a.variable).is_none()) {
             match adapter.installed(folder, package) {
                 Some(program) => launch.env.push((
                     adapter.variable.to_owned(),
@@ -1326,7 +1330,8 @@ fn install_npm(
         fs::create_dir_all(&partial)
             .map_err(|error| PrepareError::Failed(fail(error.to_string())))?;
         report(ctx.format(STEP_NPM, &[("name", name)]));
-        let mut command = Command::new(command_file("npm"));
+        let mut command = Command::new(found(&command_file("npm")));
+        crate::env::apply_command(&mut command);
         command
             .args(["install", "--prefix"])
             .arg(&partial)
@@ -1388,7 +1393,7 @@ fn unpack(ctx: &Ctx, archive: &Path, url: &str, into: &Path, cmd: &str) -> Resul
     }
     let output = run(
         ctx,
-        Command::new("tar")
+        Command::new(found("tar"))
             .arg("-xf")
             .arg(archive)
             .arg("-C")

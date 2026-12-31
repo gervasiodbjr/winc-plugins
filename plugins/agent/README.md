@@ -434,6 +434,18 @@ you do. It never pastes on a request of the agent.
 | OpenAI API key file | A file with an OpenAI API key for Codex. |
 | Gemini API key file | A file with a Gemini API key for Gemini CLI. |
 | Concise chat | Leave out thoughts and tool calls. Off by default. |
+| PATH | Overrides the terminal `PATH` when set. |
+| CLAUDE_CODE_EXECUTABLE | Path to the Claude Code executable for `claude-acp`. Overrides the terminal variable when set. |
+| CODEX_PATH | Path to the Codex executable for `codex-acp`. Overrides the terminal variable when set. |
+| CLAUDE_CONFIG_DIR | Custom profile/config directory for Claude Code (`~/.claude` by default). |
+| CODEX_HOME | Custom profile/config directory for Codex (`~/.codex` by default). |
+| GEMINI_CLI_HOME | Custom profile/home directory for Gemini CLI (stores `.gemini` inside). |
+| HOME | Overrides the terminal `HOME` when set. |
+| USERPROFILE | Overrides the terminal `USERPROFILE` on Windows when set. |
+| APPDATA | Overrides the terminal `APPDATA` on Windows when set. |
+| LOCALAPPDATA | Overrides the terminal `LOCALAPPDATA` on Windows when set. |
+| Environment file (.env) | Optional `.env` file (`KEY=VALUE` per line) whose variables override the terminal environment. |
+| Additional environment variables | Optional `KEY=VALUE` pairs (separated by `;` or newlines) that override the `.env` file and terminal environment. |
 
 ## Requirements
 
