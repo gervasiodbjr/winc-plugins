@@ -1,0 +1,35 @@
+{
+  "$schema": "https://winc.si/schema/plugin.schema.json",
+  "manifestVersion": 1,
+  "type": "code",
+  "license": "MIT",
+  "id": "gervasio.markdown-better-format",
+  "name": "%plugin.name%",
+  "version": "0.1.0",
+  "winc": ">=0.4.0",
+  "description": "%plugin.description%",
+  "categories": ["viewers", "tools"],
+  "permissions": [
+    { "kind": "process", "command": "${plugin:dir}/.winc-bin/winc-markdown-better-format" },
+    { "kind": "file", "scope": "all" }
+  ],
+  "main": {
+    "command": { "macos": "${plugin:dir}/.winc-bin/winc-markdown-better-format" },
+    "platforms": ["macos"]
+  },
+  "contributes": {
+    "settings": [
+      {
+        "key": "language",
+        "title": "%setting.language.title%",
+        "description": "%setting.language.description%",
+        "type": "choice",
+        "options": ["pt-BR", "en-US"],
+        "default": "pt-BR"
+      }
+    ],
+    "pages": [
+      { "id": "document", "title": "%plugin.name%", "opens": ["*.md", "*.markdown"] }
+    ]
+  }
+}

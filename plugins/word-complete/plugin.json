@@ -1,0 +1,22 @@
+{
+  "$schema": "https://winc.si/schema/plugin.schema.json",
+  "manifestVersion": 1,
+  "type": "code",
+  "license": "MIT",
+  "id": "gervasio.word-complete",
+  "name": "%plugin.name%",
+  "version": "0.1.0",
+  "winc": ">=0.4.0",
+  "description": "%plugin.description%",
+  "categories": ["tools"],
+  "permissions": [
+    { "kind": "process", "command": "${plugin:dir}/.winc-bin/winc-word-complete" },
+    { "kind": "file", "scope": "all" }
+  ],
+  "main": {
+    "command": { "macos": "${plugin:dir}/.winc-bin/winc-word-complete" },
+    "platforms": ["macos"],
+    "documents": ["*"],
+    "completion": { "languages": ["*"], "transform": true }
+  }
+}

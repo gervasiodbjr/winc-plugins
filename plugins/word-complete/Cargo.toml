@@ -1,0 +1,13 @@
+[package]
+name = "winc-word-complete"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "winc-word-complete"
+path = "src/main.rs"
+
+[dependencies]
+winc-plugin = { path = "../../crates/winc-plugin" }
+serde_json = "1"

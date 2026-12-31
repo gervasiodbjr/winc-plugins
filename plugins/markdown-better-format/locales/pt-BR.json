@@ -1,0 +1,16 @@
+{
+  "plugin.name": "Markdown Better Format",
+  "plugin.description": "Leia e edite Markdown como um documento formatado e compacto, um bloco por vez",
+  "setting.language.title": "Idioma",
+  "setting.language.description": "Idioma dos textos da página de Markdown",
+  "empty": "Clique para começar a escrever",
+  "more": "Mostrar mais",
+  "openText": "Abrir no editor de texto",
+  "tooLong": "Este bloco é longo demais para editar aqui. Abra o arquivo no editor de texto.",
+  "readFailed": "Não foi possível ler o arquivo.",
+  "notText": "O arquivo não é texto em UTF-8.",
+  "tooBig": "O arquivo é grande demais para esta página.",
+  "conflict": "O arquivo foi alterado fora desta página. Nada foi sobrescrito.",
+  "stale": "A página mudou nesse meio-tempo. Tente de novo.",
+  "failed": "A operação falhou."
+}

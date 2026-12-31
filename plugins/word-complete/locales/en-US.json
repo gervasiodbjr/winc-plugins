@@ -1,0 +1,5 @@
+{
+  "plugin.name": "Word Complete",
+  "plugin.description": "Suggest words that are already in the current file while you type",
+  "failed": "The operation failed."
+}
