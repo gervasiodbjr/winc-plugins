@@ -171,40 +171,50 @@ pub(super) fn chat_node(ctx: &Ctx, state: &State) -> Value {
             calls = true;
             continue;
         }
-        if let Item::User(text) = item
-            && let Some(parts) = message_parts(ctx, index, text)
-        {
-            children.extend(parts);
+        if matches!(
+            item,
+            Item::User(_) | Item::Context(_) | Item::Image { user: true, .. }
+        ) {
+            let mut inside = Vec::new();
+            let mut tasks = Vec::new();
+            if let Item::User(text) = item {
+                match message_parts(ctx, index, text) {
+                    Some(parts) => {
+                        (inside, tasks) = parts
+                            .into_iter()
+                            .partition(|part| part["type"] == "markdown");
+                    }
+                    None if text.is_empty() => {}
+                    None => inside.push(json!({"type": "text", "text": clip(text, MAX_TEXT)})),
+                }
+            } else {
+                at -= 1;
+            }
+            while let Some(part) = items.get(at) {
+                match part {
+                    Item::Context(labels) => inside.push(json!({
+                        "type": "text",
+                        "mono": true,
+                        "muted": true,
+                        "text": cut(&labels.join("  ·  "), MAX_TEXT),
+                    })),
+                    Item::Image {
+                        pic, user: true, ..
+                    } => inside.push(message_image(ctx, state, pic, true)),
+                    _ => break,
+                }
+                at += 1;
+            }
+            if !inside.is_empty() {
+                children
+                    .push(json!({"type": "box", "style": "card", "gap": 6, "children": inside}));
+            }
+            // The reports of background tasks are not from the user.
+            children.extend(tasks);
             calls = false;
             continue;
         }
         children.push(match item {
-            Item::User(_) | Item::Context(_) | Item::Image { user: true, .. } => {
-                let mut inside = Vec::new();
-                if let Item::User(text) = item {
-                    if !text.is_empty() {
-                        inside.push(json!({"type": "text", "text": clip(text, MAX_TEXT)}));
-                    }
-                } else {
-                    at -= 1;
-                }
-                while let Some(part) = items.get(at) {
-                    match part {
-                        Item::Context(labels) => inside.push(json!({
-                            "type": "text",
-                            "mono": true,
-                            "muted": true,
-                            "text": cut(&labels.join("  ·  "), MAX_TEXT),
-                        })),
-                        Item::Image {
-                            pic, user: true, ..
-                        } => inside.push(message_image(ctx, state, pic, true)),
-                        _ => break,
-                    }
-                    at += 1;
-                }
-                json!({"type": "box", "style": "surface", "gap": 6, "children": inside})
-            }
             Item::Agent { text, .. } if text.trim().is_empty() => continue,
             Item::Task { text, .. } if text.trim().is_empty() => continue,
             Item::Agent { id, .. } | Item::Task { id, .. } => match text_node(ctx, state, *id) {
@@ -212,7 +222,12 @@ pub(super) fn chat_node(ctx: &Ctx, state: &State) -> Value {
                 None => continue,
             },
             Item::Image { pic, .. } => message_image(ctx, state, pic, false),
-            Item::Tool(_) | Item::Subagent(_) | Item::Thought { .. } | Item::Plan(_) => continue,
+            Item::User(_)
+            | Item::Context(_)
+            | Item::Tool(_)
+            | Item::Subagent(_)
+            | Item::Thought { .. }
+            | Item::Plan(_) => continue,
             Item::Notice {
                 text,
                 tone: "muted",
@@ -233,6 +248,7 @@ pub(super) fn chat_node(ctx: &Ctx, state: &State) -> Value {
             .filter(|(_, tool)| tool.prompt.is_some() && tool.owner != state.viewing)
             .map(|(at, tool)| tool_node(ctx, state, at, tool)),
     );
+    children.extend(state.questions.iter().map(|asked| ask_node(ctx, asked)));
     let root = state.viewing.is_none();
     if let Some(at) = state.viewing {
         let error = state.subagents[at].error.as_deref();
@@ -271,12 +287,9 @@ pub(super) fn chat_id(state: &State) -> String {
 }
 
 /// Whether the working line shows at the end of the chat.
-pub(super) fn working_line(state: &State) -> bool {
-    if state.concise() {
-        let writing = !state.quiet && matches!(state.items.last(), Some(Item::Agent { .. }));
-        return state.prompting && !writing && !state.waiting_approval();
-    }
-    state.viewing.is_none() && state.prompting && state.quiet && streaming_thought(state).is_none()
+pub fn working_line(state: &State) -> bool {
+    let row = state.tool_active() || streaming_thought(state).is_some();
+    state.prompting && state.waiting().is_none() && (state.concise() || !row)
 }
 
 /// The tool call that the concise view names while the agent works: the last one of the turn that

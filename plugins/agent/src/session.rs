@@ -12,6 +12,7 @@ use winc_plugin::Cancel;
 use crate::acp::AuthKind;
 use crate::acp::{self, AUTH_REQUIRED, AcpError, Choice, Connection, Incoming, METHOD_NOT_FOUND};
 use crate::agents::{self, AgentInfo};
+use crate::ask;
 use crate::attach;
 use crate::chats;
 use crate::context;
@@ -24,7 +25,8 @@ use crate::picker;
 use crate::remote;
 use crate::review;
 use crate::state::{
-    Attachment, AuthRun, ContextItem, Ctx, Dirty, Item, Phase, State, Workspace, answer_cancelled,
+    Attachment, AuthRun, ContextItem, Ctx, Dirty, HistoryEntry, Item, Phase, State, Workspace,
+    answer_cancelled,
 };
 use crate::store::{Custom, Memory, temp_suffix};
 use crate::terminals;
@@ -32,10 +34,6 @@ use crate::text::*;
 use crate::winc;
 
 const CLIENT_NAME: &str = "winc-agent";
-/// How long the agent has to send nothing before the working line shows, and how often that is
-/// checked.
-const QUIET_AFTER: Duration = Duration::from_millis(800);
-const QUIET_POLL: Duration = Duration::from_millis(200);
 /// How long after Stop a stuck agent is restarted automatically if it ignores `session/cancel`.
 const STOP_WAIT: Duration = Duration::from_secs(4);
 /// Minimum gap before a second Stop click forces an immediate restart.
@@ -190,6 +188,7 @@ fn establish(
             state.memory.update(|memory| memory.provider = Some(id));
         }
     }
+    mcp::listen_early(ctx, workspace);
     // The local SSH, WSL or Docker process starts in the plugin folder.
     let (spawned, cwd) = match &workspace.host {
         Some(host) => (
@@ -237,6 +236,8 @@ fn establish(
                     "terminal": true,
                     "auth": {"terminal": true},
                     "subagents": {},
+                    "elicitation": {"form": {}},
+                    "session": {"promptSuggestions": {}},
                 },
                 "clientInfo": {
                     "name": CLIENT_NAME,
@@ -498,8 +499,8 @@ pub fn escape(ctx: &Ctx) {
     }
 }
 
-/// Closes the picker and switches to the agent `id`.
-pub fn pick_agent(ctx: &Ctx, id: &str) {
+/// Closes the picker and switches to the agent `id`, which continues the past session `resume`.
+pub fn pick_agent(ctx: &Ctx, id: &str, resume: Option<HistoryEntry>) {
     let known = {
         let mut state = ctx.lock();
         let known = state.agents.iter().any(|agent| agent.id == id);
@@ -515,6 +516,9 @@ pub fn pick_agent(ctx: &Ctx, id: &str) {
     };
     if known {
         select_provider(ctx, id);
+        if resume.is_some() {
+            ctx.lock().resume = resume;
+        }
         connect(ctx);
         page::render(ctx);
         page::focus_input(ctx);
@@ -577,8 +581,9 @@ pub fn save_custom(ctx: &Ctx) {
         }
         let known = state.memory.custom(&custom.id);
         let new = known.is_none();
-        let changed =
-            known.is_none_or(|known| known.command != custom.command || known.args != custom.args);
+        let changed = known.is_none_or(|known| {
+            known.command != custom.command || known.args != custom.args || known.env != custom.env
+        });
         let running = matches!(
             state.phase,
             Phase::Ready | Phase::Working(_) | Phase::NeedAuth
@@ -896,7 +901,6 @@ struct Turn {
     conn: Arc<Connection>,
     session: String,
     generation: u64,
-    number: u64,
     workspace: String,
     draft: Draft,
     /// The number of chat entries before the message.
@@ -908,28 +912,8 @@ struct Turn {
 /// A message that is not sent yet: its text, images and code.
 type Draft = (String, Vec<Attachment>, Vec<ContextItem>);
 
-/// Records the start of a turn with the message `draft`. A finished plan leaves the chat. The
-/// message is handed back when no session is open.
-fn begin(state: &mut State, draft: Draft) -> Result<Turn, Draft> {
-    let (Some(conn), Some(session)) = (state.connection.clone(), state.session.clone()) else {
-        return Err(draft);
-    };
-    let (text, images, context) = &draft;
-    state.items.retain(|item| {
-        !matches!(item, Item::Plan(entries) if entries.iter().all(|e| e.status == "completed"))
-    });
-    state.prompting = true;
-    state.turn += 1;
-    state.turn_tools = state.tools.len();
-    state.quiet = true;
-    state.dots = 0;
-    state.last_activity = Instant::now();
-    state.shown_end = None;
-    let before = state.items.len();
-    let title = history::title_of(text);
-    if state.session_title.is_none() && !title.is_empty() {
-        state.session_title = Some(title);
-    }
+/// Adds a message of the user to the chat.
+fn show_message(state: &mut State, (text, images, context): &Draft) {
     if !text.is_empty() || !images.is_empty() || !context.is_empty() {
         state.items.push(Item::User(text.clone()));
     }
@@ -941,19 +925,68 @@ fn begin(state: &mut State, draft: Draft) -> Result<Turn, Draft> {
         let pic = image.pic.clone();
         state.items.push(Item::Image { pic, user: true });
     }
+}
+
+/// The folder of the chat as the agent is told.
+fn workspace_name(state: &State) -> String {
+    (state.workspace.as_ref())
+        .map(|workspace| match &workspace.host {
+            Some(host) => format!("{} on {host}", workspace.path),
+            None => workspace.path.clone(),
+        })
+        .unwrap_or_default()
+}
+
+/// The content of the message `draft` for the agent.
+fn prompt_of(
+    ctx: &Ctx,
+    (text, images, items): &Draft,
+    embedded: bool,
+    workspace: &str,
+) -> Vec<Value> {
+    let mut prompt = Vec::new();
+    if !text.is_empty() {
+        prompt.push(json!({"type": "text", "text": text}));
+    }
+    for image in images {
+        prompt.push(json!({"type": "image", "data": image.data, "mimeType": image.mime}));
+    }
+    prompt.extend(context::blocks(items, embedded));
+    // A command of the agent takes the text after its name as arguments.
+    if !text.starts_with('/') {
+        let context = context_block(ctx, &Cancel::default(), workspace);
+        prompt.push(json!({"type": "text", "text": context}));
+    }
+    prompt
+}
+
+/// Records the start of a turn with the message `draft`. A finished plan leaves the chat. The
+/// message is handed back when no session is open.
+fn begin(state: &mut State, draft: Draft) -> Result<Turn, Draft> {
+    let (Some(conn), Some(session)) = (state.connection.clone(), state.session.clone()) else {
+        return Err(draft);
+    };
+    let text = &draft.0;
+    state.items.retain(|item| {
+        !matches!(item, Item::Plan(entries) if entries.iter().all(|e| e.status == "completed"))
+    });
+    state.prompting = true;
+    state.suggestion = None;
+    state.turn += 1;
+    state.turn_tools = state.tools.len();
+    state.dots = 0;
+    state.shown_end = None;
+    let before = state.items.len();
+    let title = history::title_of(text);
+    if state.session_title.is_none() && !title.is_empty() {
+        state.session_title = Some(title);
+    }
+    show_message(state, &draft);
     Ok(Turn {
         conn,
         session,
         generation: state.generation,
-        number: state.turn,
-        workspace: state
-            .workspace
-            .as_ref()
-            .map(|workspace| match &workspace.host {
-                Some(host) => format!("{} on {host}", workspace.path),
-                None => workspace.path.clone(),
-            })
-            .unwrap_or_default(),
+        workspace: workspace_name(state),
         draft,
         before,
         embedded: state.caps.embedded_context,
@@ -979,65 +1012,20 @@ fn run_turn(ctx: &Ctx, turn: Turn) {
         conn,
         session,
         generation,
-        number,
         workspace,
         draft,
         before,
         embedded,
     } = turn;
-    thread::spawn({
-        let ctx = ctx.clone();
-        move || watch_quiet(&ctx, generation, number)
-    });
     let ctx = ctx.clone();
     thread::spawn(move || {
-        let (text, images, items) = &draft;
-        let mut prompt = Vec::new();
-        if !text.is_empty() {
-            prompt.push(json!({"type": "text", "text": text}));
-        }
-        for image in images {
-            let block = json!({"type": "image", "data": image.data, "mimeType": image.mime});
-            prompt.push(block);
-        }
-        prompt.extend(context::blocks(items, embedded));
-        // A command of the agent takes the text after its name as arguments.
-        if !text.starts_with('/') {
-            let context = context_block(&ctx, &Cancel::default(), &workspace);
-            prompt.push(json!({"type": "text", "text": context}));
-        }
+        let prompt = prompt_of(&ctx, &draft, embedded, &workspace);
         let result = conn.request(
             "session/prompt",
             json!({"sessionId": session, "prompt": prompt}),
         );
         finish_turn(&ctx, generation, &session, &conn, (draft, before), result);
     });
-}
-
-/// Marks the running turn as quiet once the agent has sent nothing for a while and no tool call
-/// is running or waiting for the user. It ends with the turn.
-fn watch_quiet(ctx: &Ctx, generation: u64, turn: u64) {
-    loop {
-        thread::sleep(QUIET_POLL);
-        let changed = {
-            let mut state = ctx.lock();
-            if state.generation != generation || state.turn != turn || !state.prompting {
-                return;
-            }
-            let quiet = !state.quiet
-                && state.last_activity.elapsed() >= QUIET_AFTER
-                && !state.tool_active();
-            if quiet {
-                state.quiet = true;
-                state.dots = 0;
-            }
-            quiet
-        };
-        if changed {
-            page::touch(ctx, &[Dirty::Chat]);
-            start_ticker(ctx);
-        }
-    }
 }
 
 /// Starts the timer that redraws the line with moving dots every [`TICK`], unless it already
@@ -1095,6 +1083,9 @@ pub fn link_changed(ctx: &Ctx, host: &str, link: &str) {
         state.link_lost = lost;
         lost && !matches!(state.phase, Phase::Idle | Phase::NeedsInstall)
     };
+    if lost {
+        crate::folder_server::stop_listening(host);
+    }
     if running {
         dispose(ctx);
         ctx.lock().phase = Phase::Failed(ctx.format(ERROR_CONNECTION, &[("host", host)]));
@@ -1179,6 +1170,152 @@ pub fn send_now(ctx: &Ctx, id: u64) {
     } else {
         send_next(ctx);
     }
+}
+
+/// Adds the queued message `id` to the running turn. It stays in the queue when the turn cannot
+/// take it.
+pub fn steer(ctx: &Ctx, id: u64) {
+    let (conn, session, draft, embedded, workspace) = {
+        let mut state = ctx.lock();
+        let at = state.queue.iter().position(|queued| queued.id == id);
+        let Some(at) = at.filter(|at| {
+            let queued = &state.queue[*at];
+            !queued.steering && page::can_steer(&state, queued)
+        }) else {
+            return;
+        };
+        let (Some(conn), Some(session)) = (state.connection.clone(), state.session.clone()) else {
+            return;
+        };
+        let queued = &mut state.queue[at];
+        queued.steering = true;
+        let draft: Draft = (
+            queued.text.clone(),
+            queued.images.clone(),
+            queued.context.clone(),
+        );
+        let embedded = state.caps.embedded_context;
+        let workspace = workspace_name(&state);
+        (conn, session, draft, embedded, workspace)
+    };
+    page::touch(ctx, &[Dirty::Chat]);
+    let result = conn.request(
+        "_session/steering",
+        json!({
+            "sessionId": session,
+            "prompt": prompt_of(ctx, &draft, embedded, &workspace),
+            "_meta": {"steering": {"idleBehavior": "promptRequired"}},
+        }),
+    );
+    let taken = result.as_ref().is_ok_and(|reply| {
+        matches!(
+            reply["outcome"].as_str(),
+            Some("injected" | "startedNewTurn")
+        )
+    });
+    {
+        let mut state = ctx.lock();
+        let Some(at) = state.queue.iter().position(|queued| queued.id == id) else {
+            return;
+        };
+        if taken {
+            state.queue.remove(at);
+            show_message(&mut state, &draft);
+        } else {
+            state.queue[at].steering = false;
+            match result {
+                Err(error) if error.code == acp::CLOSED => {}
+                Err(error) => {
+                    let text = ctx.format(ERROR_REQUEST, &[("message", &error.message)]);
+                    notice(&mut state, text, "error");
+                }
+                Ok(_) if state.prompting => {
+                    notice(&mut state, ctx.tr(NOTICE_NOT_STEERED), "muted");
+                }
+                Ok(_) => {}
+            }
+        }
+    }
+    page::touch(ctx, &[Dirty::Chat]);
+    send_next(ctx);
+}
+
+/// The most characters that Winc puts into an input.
+const MAX_INPUT: usize = 10_000;
+
+/// The messages of the user in the chat without the names of their images, the newest first and
+/// each text once.
+fn sent(state: &State) -> Vec<String> {
+    let mut texts: Vec<String> = Vec::new();
+    for item in state.items.iter().rev() {
+        if let Item::User(text) = item {
+            let text = attach::without_names(text);
+            if !text.is_empty() && !texts.contains(&text) && text.chars().count() <= MAX_INPUT {
+                texts.push(text);
+            }
+        }
+    }
+    texts
+}
+
+/// Whether Up and Down go through the sent messages: the input is empty or shows one of them.
+pub fn recalls(state: &State) -> bool {
+    let mut users = state.items.iter().filter_map(|item| match item {
+        Item::User(text) => Some(text),
+        _ => None,
+    });
+    if state.input.is_empty() {
+        return users.next().is_some();
+    }
+    users.any(|text| {
+        text.len() >= state.input.len()
+            && text.starts_with(['[', state.input.chars().next().unwrap_or_default()])
+            && attach::without_names(text) == state.input
+    })
+}
+
+/// Puts the sent message before the one in the input into it, or the one after it when `down` is
+/// set. The input is empty after the newest one.
+pub fn recall(ctx: &Ctx, down: bool) {
+    let text = {
+        let mut state = ctx.lock();
+        let mut texts = sent(&state);
+        let at = texts.iter().position(|text| *text == state.input);
+        let next = match (at, down) {
+            (None, false) if state.input.is_empty() => 0,
+            (Some(at), false) if at + 1 < texts.len() => at + 1,
+            (Some(at), true) if at > 0 => at - 1,
+            (Some(_), true) => {
+                texts = vec![String::new()];
+                0
+            }
+            _ => return,
+        };
+        if next >= texts.len() {
+            return;
+        }
+        state.input = texts.swap_remove(next);
+        state.slash_closed = true;
+        state.input.clone()
+    };
+    winc::set_input(&ctx.host, page::INPUT, &text);
+    page::touch(ctx, &[Dirty::Commands]);
+}
+
+/// Puts the suggested message into the input. `false` when none is shown.
+pub fn take_suggestion(ctx: &Ctx) -> bool {
+    let text = {
+        let mut state = ctx.lock();
+        let Some(text) = page::suggestion(ctx, &state).map(str::to_owned) else {
+            return false;
+        };
+        state.input.clone_from(&text);
+        text
+    };
+    winc::set_input(&ctx.host, page::INPUT, &text);
+    page::touch(ctx, &[Dirty::Commands]);
+    page::focus_input(ctx);
+    true
 }
 
 /// Removes the queued message `id`.
@@ -1345,6 +1482,7 @@ fn incoming(ctx: &Ctx, generation: u64, conn: &Arc<Connection>, message: Incomin
                 update(ctx, generation, &params);
             } else if method == "$/cancel_request" {
                 permission::withdraw(ctx, generation, &params["requestId"]);
+                ask::withdraw(ctx, generation, &params["requestId"]);
             }
         }
         Incoming::Request { id, method, params } => {
@@ -1355,8 +1493,13 @@ fn incoming(ctx: &Ctx, generation: u64, conn: &Arc<Connection>, message: Incomin
             // The next message of the agent may withdraw the request.
             let asked = (method == "session/request_permission")
                 .then(|| permission::ask(ctx, &id, &params));
+            let question = (method == "elicitation/create").then(|| ask::ask(ctx, &id, &params));
             let (ctx, conn) = (ctx.clone(), conn.clone());
             thread::spawn(move || {
+                if let Some(question) = question {
+                    conn.respond(&id, question.map(|reply| ask::answer(&reply)));
+                    return;
+                }
                 if let Some(asked) = asked {
                     conn.respond(&id, asked.map(|asked| permission::answer(&ctx, &asked)));
                     return;
@@ -1432,21 +1575,7 @@ fn update(ctx: &Ctx, generation: u64, params: &Value) {
             return;
         }
         let owner = owner.flatten();
-        if owner.is_none()
-            && matches!(
-                update,
-                acp::Update::Message { .. }
-                    | acp::Update::Image(_)
-                    | acp::Update::Thought { .. }
-                    | acp::Update::Tool(_)
-                    | acp::Update::Subagent(_)
-            )
-        {
-            state.last_activity = Instant::now();
-            if std::mem::take(&mut state.quiet) {
-                dirty.push(Dirty::Chat);
-            }
-        }
+        let line = page::working_line(&state);
         match update {
             acp::Update::Message { id, text } => {
                 // No reply to a prompt ends what the agent writes after a turn.
@@ -1498,6 +1627,7 @@ fn update(ctx: &Ctx, generation: u64, params: &Value) {
             | acp::Update::Commands(_)
             | acp::Update::Usage { .. }
             | acp::Update::Title(_)
+            | acp::Update::Suggestion(_)
             | acp::Update::Mode(_)
                 if owner.is_some() => {}
             acp::Update::UserImage(image) => {
@@ -1601,6 +1731,10 @@ fn update(ctx: &Ctx, generation: u64, params: &Value) {
                 titled = state.turn > 0;
                 dirty.push(Dirty::Status);
             }
+            acp::Update::Suggestion(text) => {
+                state.suggestion = text;
+                dirty.push(Dirty::Commands);
+            }
             acp::Update::Mode(mode) => {
                 if let Some(choice) = state.choices.iter_mut().find(|c| c.legacy_mode) {
                     choice.current = mode;
@@ -1608,6 +1742,9 @@ fn update(ctx: &Ctx, generation: u64, params: &Value) {
                 }
             }
             acp::Update::Ignored => {}
+        }
+        if page::working_line(&state) != line {
+            dirty.push(Dirty::Chat);
         }
         thinking = page::animating(ctx, &state);
     }

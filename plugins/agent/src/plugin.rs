@@ -1,5 +1,6 @@
 //! Winc events: page lifecycle, settings, terminal exits, the controls and the buttons.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
@@ -11,7 +12,7 @@ use crate::chats::Chats;
 use crate::state::{Ctx, Dirty, Item, Phase, Settings, Workspace, answer_cancelled};
 use crate::store::Memory;
 use crate::{
-    actions, attach, chats, confirm, context, history, mcp, page, permission, picker, review,
+    actions, ask, attach, chats, confirm, context, history, mcp, page, permission, picker, review,
     session, slash, subagents, terminals, winc,
 };
 
@@ -124,6 +125,7 @@ impl Handler for Agent {
                         state.link_lost = false;
                         state.resume = None;
                         state.auto_resume = false;
+                        state.fresh = false;
                     }
                     (
                         moved,
@@ -145,7 +147,7 @@ impl Handler for Agent {
                             if let Some(stored) = Memory::load() {
                                 state.memory = stored;
                             }
-                            state.resume = history::last_session(&state);
+                            state.resume = history::last_session(&state, &state.provider);
                             state.auto_resume = state.resume.is_some();
                         }
                     }
@@ -167,7 +169,9 @@ impl Handler for Agent {
                     drop(chats);
                     let mut state = ctx.lock();
                     state.unseen = false;
-                    let chosen = state.memory.provider.is_some();
+                    // After the last chat was closed the picker waits for the user.
+                    let closed = state.fresh && state.phase == Phase::Idle;
+                    let chosen = state.memory.provider.is_some() && !closed;
                     state.picking |= !chosen;
                     let try_restore = chosen
                         && state.phase == Phase::Idle
@@ -182,7 +186,7 @@ impl Handler for Agent {
                         if let Some(stored) = Memory::load() {
                             state.memory = stored;
                         }
-                        state.resume = history::last_session(&state);
+                        state.resume = history::last_session(&state, &state.provider);
                         state.auto_resume = state.resume.is_some();
                     }
                     if chosen {
@@ -199,6 +203,7 @@ impl Handler for Agent {
                     chats.width = params["width"].as_f64();
                     chats.labels().0.len() > 1
                 };
+                page::touch(&ctx, &[Dirty::Actions]);
                 if tabs {
                     page::touch(&ctx, &[Dirty::Status]);
                 }
@@ -232,11 +237,18 @@ impl Handler for Agent {
             "winc/input" if params["id"] == page::INPUT => {
                 let (changed, attached) = {
                     let mut state = ctx.lock();
+                    let blank = state.input.is_empty();
+                    let recalled = session::recalls(&state);
                     state.input = params["value"].as_str().unwrap_or_default().to_owned();
+                    let ghost = state.suggestion.is_some() && blank != state.input.is_empty();
                     let attached = attach::follow(&mut state) | context::follow(&mut state);
                     let moved = std::mem::take(&mut state.slash_at) != 0;
                     let reopened = std::mem::take(&mut state.slash_closed);
-                    let changed = moved || reopened || slash::shown(&state) != state.shown_commands;
+                    let changed = moved
+                        || reopened
+                        || ghost
+                        || recalled != session::recalls(&state)
+                        || slash::shown(&state) != state.shown_commands;
                     (changed, attached)
                 };
                 if attached {
@@ -265,9 +277,28 @@ impl Handler for Agent {
                     custom.args = params["value"].as_str().unwrap_or_default().to_owned();
                 }
             }
+            "winc/input" if params["id"] == page::CUSTOM_ENV => {
+                if let Some(custom) = &mut ctx.lock().custom_draft {
+                    custom.env = params["value"].as_str().unwrap_or_default().to_owned();
+                }
+            }
             "winc/input" if params["id"] == page::CUSTOM_NAME => {
                 if let Some(custom) = &mut ctx.lock().custom_draft {
                     custom.name = params["value"].as_str().unwrap_or_default().to_owned();
+                }
+            }
+            "winc/input" | "winc/submit"
+                if params["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("askt:")) =>
+            {
+                let id = params["id"].as_str().unwrap_or_default();
+                if let Some([question, field]) = numbers(id, "askt:").as_deref() {
+                    let text = params["value"].as_str().unwrap_or_default();
+                    ask::typed(&ctx, *question, *field, text);
+                    if method == "winc/submit" {
+                        ask::send(&ctx, *question);
+                    }
                 }
             }
             "winc/input" if params["id"] == page::FILTER => {
@@ -281,6 +312,13 @@ impl Handler for Agent {
             "winc/key" => {
                 let key = params["key"].as_str().unwrap_or_default();
                 match params["id"].as_str() {
+                    Some(page::INPUT) if key == "tab" && session::take_suggestion(&ctx) => {}
+                    Some(page::INPUT)
+                        if matches!(key, "up" | "down")
+                            && !slash::keys_active(&ctx, &ctx.lock()) =>
+                    {
+                        session::recall(&ctx, key == "down");
+                    }
                     Some(page::INPUT) => slash::key(&ctx, key),
                     Some(page::FILTER) => picker::key(&ctx, key),
                     Some("") if key == "escape" => run(&ctx, session::escape),
@@ -306,7 +344,25 @@ impl Handler for Agent {
                             .collect()
                     })
                     .unwrap_or_default();
-                run(&ctx, move |ctx| attach::dropped(ctx, &paths));
+                let mut hosts: BTreeMap<String, Vec<String>> = BTreeMap::new();
+                for file in params["remote"].as_array().into_iter().flatten() {
+                    if let (Some(host), Some(path)) = (file["host"].as_str(), file["path"].as_str())
+                    {
+                        hosts.entry(host.into()).or_default().push(path.into());
+                    }
+                }
+                run(&ctx, move |ctx| {
+                    if !paths.is_empty() || hosts.is_empty() {
+                        attach::dropped(ctx, &Workspace::local(""), &paths);
+                    }
+                    for (host, paths) in hosts {
+                        let place = Workspace {
+                            path: String::new(),
+                            host: Some(host),
+                        };
+                        attach::dropped(ctx, &place, &paths);
+                    }
+                });
             }
             "winc/submit" if params["id"] == page::INPUT => {
                 let text = params["value"].as_str().unwrap_or_default().to_owned();
@@ -430,6 +486,7 @@ impl Agent {
             "stop" => run(ctx, session::stop),
             "attach" => run(ctx, attach::pick),
             "new" => run(ctx, chats::new),
+            "closechat" => run(ctx, confirm::close_chat),
             "subback" => run(ctx, subagents::back),
             "substop" => run(ctx, subagents::stop),
             "historyback" => run(ctx, history::back),
@@ -487,6 +544,15 @@ impl Agent {
         } else if let Some([at, value]) = numbers(id, "speed:").as_deref() {
             let (at, value) = (*at, *value);
             run(ctx, move |ctx| session::set_choice(ctx, at, value));
+        } else if let Some([question, field, choice]) = numbers(id, "askp:").as_deref() {
+            ask::pick(ctx, *question, *field, *choice);
+        } else if let Some([question]) = numbers(id, "asks:").as_deref() {
+            ask::send(ctx, *question);
+        } else if let Some([question]) = numbers(id, "askx:").as_deref() {
+            ask::skip(ctx, *question);
+        } else if let Some([queued]) = numbers(id, "qg:").as_deref() {
+            let queued = *queued as u64;
+            run(ctx, move |ctx| session::steer(ctx, queued));
         } else if let Some([queued]) = numbers(id, "qs:").as_deref() {
             let queued = *queued as u64;
             run(ctx, move |ctx| session::send_now(ctx, queued));
@@ -502,6 +568,9 @@ impl Agent {
         } else if let Some([at]) = numbers(id, "hs:").as_deref() {
             let at = *at;
             run(ctx, move |ctx| chats::open_history(ctx, at));
+        } else if let Some([at]) = numbers(id, "hr:").as_deref() {
+            let at = *at;
+            run(ctx, move |ctx| history::rename(ctx, at));
         } else if let Some([at]) = numbers(id, "hd:").as_deref() {
             confirm::delete_chat(ctx, *at);
         } else if let Some(name) = id.strip_prefix("cmd:") {

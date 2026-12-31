@@ -2,7 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -19,6 +20,18 @@ pub(crate) fn temp_suffix() -> String {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     format!("{}.{}.{}", std::process::id(), nanos, seq)
+}
+
+/// Writes a file that only the user can read on Unix.
+fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)?.write_all(text.as_bytes())
 }
 
 /// The folder for downloaded agents, the registry cache and the remembered choices. It belongs
@@ -62,6 +75,8 @@ pub struct Custom {
     pub command: String,
     /// The arguments, one per line.
     pub args: String,
+    /// Environment variables, one `NAME=VALUE` per line.
+    pub env: String,
 }
 
 impl Custom {
@@ -101,6 +116,8 @@ pub struct Memory {
     pub sessions: Vec<Saved>,
     /// The agents for which each MCP server is switched off. [`ALL_AGENTS`] stands for all.
     mcp_off: BTreeMap<String, BTreeSet<String>>,
+    /// The names that the user gave sessions, by agent and session.
+    names: BTreeMap<String, BTreeMap<String, String>>,
     /// Open chat tabs per workspace key, restored on next startup.
     pub open_tabs: BTreeMap<String, OpenTabs>,
 }
@@ -112,22 +129,16 @@ impl Memory {
     pub fn load() -> Option<Self> {
         let bytes = fs::read(data_dir().join("state.json")).ok()?;
         let value = serde_json::from_slice::<Value>(&bytes).ok()?;
-        let choices = value["choices"]
-            .as_object()
-            .map(|providers| {
-                providers
-                    .iter()
-                    .map(|(provider, options)| {
-                        let options = options.as_object().map_or_else(BTreeMap::new, |map| {
-                            map.iter()
-                                .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
-                                .collect()
-                        });
-                        (provider.clone(), options)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let texts = |key: &str| -> BTreeMap<String, BTreeMap<String, String>> {
+            let agents = value[key].as_object().into_iter().flatten();
+            agents
+                .map(|(agent, map)| {
+                    let map = map.as_object().into_iter().flatten();
+                    let map = map.filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())));
+                    (agent.clone(), map.collect())
+                })
+                .collect()
+        };
         let sessions = value["sessions"]
             .as_array()
             .map(|items| {
@@ -153,6 +164,7 @@ impl Memory {
                 name: text("name"),
                 command: text("command"),
                 args: text("args"),
+                env: text("env"),
             }
         };
         // A file without a list holds at most one custom agent.
@@ -203,7 +215,8 @@ impl Memory {
             open_tabs,
             provider: value["provider"].as_str().map(str::to_owned),
             customs,
-            choices,
+            choices: texts("choices"),
+            names: texts("names"),
             sessions,
         })
     }
@@ -221,11 +234,6 @@ impl Memory {
     }
 
     fn save(&self) {
-        let choices: Map<String, Value> = self
-            .choices
-            .iter()
-            .map(|(provider, options)| (provider.clone(), json!(options)))
-            .collect();
         let open_tabs: Map<String, Value> = self
             .open_tabs
             .iter()
@@ -258,8 +266,10 @@ impl Memory {
                 "name": custom.name,
                 "command": custom.command,
                 "args": custom.args,
+                "env": custom.env,
             })).collect::<Vec<_>>(),
-            "choices": choices,
+            "choices": self.choices,
+            "names": self.names,
             "mcpOff": self.mcp_off,
             "openTabs": open_tabs,
             "sessions": self.sessions.iter().map(|saved| json!({
@@ -272,7 +282,7 @@ impl Memory {
         });
         let dir = data_dir();
         let part = dir.join(format!("state.json.{}.part", temp_suffix()));
-        if fs::create_dir_all(&dir).is_ok() && fs::write(&part, value.to_string()).is_ok() {
+        if fs::create_dir_all(&dir).is_ok() && write_private(&part, &value.to_string()).is_ok() {
             if fs::rename(&part, dir.join("state.json")).is_err() {
                 let _ = fs::remove_file(&part);
             }
@@ -298,6 +308,7 @@ impl Memory {
         self.customs.retain(|custom| custom.id != id);
         self.sessions.retain(|saved| saved.agent != id);
         self.choices.remove(id);
+        self.names.remove(id);
         self.provider.take_if(|provider| provider == id);
         self.open_tabs.retain(|_, entry| {
             entry.tabs.retain(|tab| tab.agent != id);
@@ -323,6 +334,24 @@ impl Memory {
     pub fn remove_session(&mut self, agent: &str, id: &str) {
         self.sessions
             .retain(|saved| saved.agent != agent || saved.id != id);
+        self.set_name(agent, id, None);
+    }
+
+    /// The name that the user gave a session.
+    pub fn name(&self, agent: &str, id: &str) -> Option<&str> {
+        self.names.get(agent)?.get(id).map(String::as_str)
+    }
+
+    /// Names a session, or takes its name away.
+    pub fn set_name(&mut self, agent: &str, id: &str, name: Option<String>) {
+        let names = self.names.entry(agent.to_owned()).or_default();
+        match name {
+            Some(name) => names.insert(id.to_owned(), name),
+            None => names.remove(id),
+        };
+        if names.is_empty() {
+            self.names.remove(agent);
+        }
     }
 
     /// Whether an MCP server is switched off for every agent.

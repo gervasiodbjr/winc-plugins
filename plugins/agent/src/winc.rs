@@ -101,6 +101,8 @@ pub fn get_editor(host: &Host, cancel: &Cancel) -> Result<Option<Editor>, Failur
 pub struct Document {
     pub id: u64,
     pub name: String,
+    /// The SSH target as Winc shows it, `None` for a document on this machine.
+    pub host: Option<String>,
     /// The path on the machine that holds the document, `None` for an unsaved document.
     pub path: Option<String>,
     pub language: String,
@@ -125,6 +127,7 @@ pub fn get_document(host: &Host, cancel: &Cancel) -> Result<Option<Document>, Fa
     Ok(Some(Document {
         id: reply["document"].as_u64().unwrap_or_default(),
         name: reply["name"].as_str().unwrap_or_default().to_owned(),
+        host: remote["host"].as_str().map(str::to_owned),
         path: reply["path"]
             .as_str()
             .or_else(|| remote["path"].as_str())
@@ -477,13 +480,14 @@ pub fn focus_input(host: &Host, cancel: &Cancel, id: &str) -> Result<(), Failure
     call(host, "winc/focus", params, TIMEOUT, cancel).map(|_| ())
 }
 
-/// `winc/showInput`: a dialog with one text field. `None` when the user cancels.
+/// `winc/showInput`: a dialog with one text field that holds `value`. `None` when the user cancels.
 pub fn show_input(
     host: &Host,
     cancel: &Cancel,
     (title, placeholder): (&str, &str),
+    value: &str,
 ) -> Result<Option<String>, Failure> {
-    let params = json!({"title": title, "value": "", "placeholder": placeholder});
+    let params = json!({"title": title, "value": value, "placeholder": placeholder});
     let reply = call(host, "winc/showInput", params, WAIT, cancel)?;
     Ok(reply["value"].as_str().map(str::to_owned))
 }

@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.8.0
+
+- **Up** in the empty input brings back your last message, and again the ones before it. **Down** goes to the newer ones and back to the empty input.
+- Custom agents have an **Environment** box that takes one `KEY=VALUE` per line. The variables also reach agents in SSH, WSL and Docker workspaces.
+- Drag files from a folder on an SSH host onto the input to add them. This needs a Winc version after 0.4.0.
+- Agents end together with Winc on macOS and Linux, also when Winc ends the plugin at once.
+
+## 1.7.0
+
+- Guide a running reply. **Add to the current reply** on a queued message gives it to the agent without stopping the work. Claude, Codex and OpenCode support this.
+- The empty input shows the message that the agent suggests to send next. **Tab** puts it into the input, and you send it. Claude suggests messages from the second reply on.
+- Answer questions of the agent with buttons, type another answer or skip the question.
+- **Stop and send** on a queued message has the stop icon.
+
+## 1.6.0
+
+- Agents in a folder on an SSH host, in WSL or in a container can use the MCP server `winc` too: the open document, files with their unsaved text, the pending changes and the folders of the window.
+- Your messages have a frame, so they stand out from the replies.
+- The **Thinking** line stays while a reply arrives, so the chat no longer moves up and down.
+
+## 1.5.0
+
+- Close the last chat too. The agent ends and the picker shows, and the next agent starts a new chat.
+- An agent chosen in the picker continues its last chat of the folder. In a chat opened with **New chat** it starts a new one.
+- Rename chats in the history. The name shows on the tab too.
+- The dropdowns below the input stay in one line with **Send** in a narrow panel.
+- The MCP server `winc` tells agents which folder its tools cover and how to find the other folders of the window. The view of the servers says when the folder is not on this machine.
+
 ## 1.4.0
 
 - The tabs with chats that were open come back when you open the folder again.

@@ -109,6 +109,22 @@ pub(crate) fn kill_child(child: &mut Child) {
     let _ = child.wait();
 }
 
+/// Starts a shell that kills the process group `agent` when its input ends without a line, as
+/// when this process is killed.
+#[cfg(unix)]
+fn guard(agent: u32) -> Option<Child> {
+    use std::os::unix::process::CommandExt;
+    Command::new("/bin/sh")
+        .args(["-c", "read -r _ || kill -9 \"-$1\"", "sh"])
+        .arg(agent.to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .ok()
+}
+
 /// An error object of a JSON-RPC reply.
 #[derive(Debug, Clone)]
 pub struct AcpError {
@@ -174,6 +190,8 @@ pub struct Connection {
     pending: Mutex<HashMap<u64, Waiting>>,
     stopped: AtomicBool,
     errors: Mutex<String>,
+    #[cfg(unix)]
+    guard: Mutex<Option<Child>>,
 }
 
 impl Connection {
@@ -203,6 +221,8 @@ impl Connection {
             command.creation_flags(0x0800_0000);
         }
         let mut child = command.spawn()?;
+        #[cfg(unix)]
+        let guard = guard(child.id());
         let mut stdin = child.stdin.take();
         if let Some(pipe) = stdin.as_mut().filter(|_| !launch.input.is_empty()) {
             let _ = pipe.write_all(launch.input.as_bytes());
@@ -219,6 +239,8 @@ impl Connection {
             pending: Mutex::default(),
             stopped: AtomicBool::new(false),
             errors: Mutex::default(),
+            #[cfg(unix)]
+            guard: Mutex::new(guard),
         });
         let reader = conn.clone();
         thread::spawn(move || {
@@ -315,6 +337,21 @@ impl Connection {
         {
             kill_child(&mut child);
         }
+        self.dismiss_guard();
+    }
+
+    /// Ends the guard without killing the process group of the agent.
+    fn dismiss_guard(&self) {
+        #[cfg(unix)]
+        if let Some(mut guard) = (self.guard.lock())
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            if let Some(mut pipe) = guard.stdin.take() {
+                let _ = pipe.write_all(b"\n");
+            }
+            let _ = guard.wait();
+        }
     }
 
     fn write(&self, message: &Value) -> Result<(), AcpError> {
@@ -389,6 +426,7 @@ impl Connection {
             thread::sleep(Duration::from_millis(20));
         }
         self.clear_pending();
+        self.dismiss_guard();
     }
 
     /// [`Connection::end`] on a thread of its own.
@@ -446,6 +484,8 @@ pub struct Capabilities {
     pub close: bool,
     /// `session/delete` is available and removes a past session.
     pub delete: bool,
+    /// `_session/steering` is available and adds a message to the running turn.
+    pub steering: bool,
     /// Prompts may contain images.
     pub image: bool,
     /// Prompts may contain resources with their text.
@@ -466,6 +506,7 @@ pub fn capabilities(init: &Value) -> Capabilities {
         resume: session["resume"].is_object() || session["resume"] == true,
         close: session["close"].is_object() || session["close"] == true,
         delete: session["delete"].is_object() || session["delete"] == true,
+        steering: init["_meta"]["steering"]["supported"] == true,
         image: caps["promptCapabilities"]["image"] == true,
         embedded_context: caps["promptCapabilities"]["embeddedContext"] == true,
         mcp_http: caps["mcpCapabilities"]["http"] == true,
@@ -814,6 +855,8 @@ pub enum Update {
     },
     /// The title that the agent gives the session.
     Title(String),
+    /// The message that the user is likely to send next.
+    Suggestion(Option<String>),
     /// What a session reports about a child session in which a subagent works.
     Subagent(SubagentReport),
     /// A message from one session to another. `more` is set when `text` continues the message.
@@ -825,6 +868,18 @@ pub enum Update {
         more: bool,
     },
     Ignored,
+}
+
+/// The first suggested message that consists of text only.
+fn suggestion(update: &Value) -> Option<String> {
+    update["suggestions"].as_array()?.iter().find_map(|entry| {
+        let blocks = entry["prompt"].as_array()?.iter();
+        let text: String = blocks
+            .map(|block| block["text"].as_str().filter(|_| block["type"] == "text"))
+            .collect::<Option<_>>()?;
+        let text = text.trim();
+        (!text.is_empty()).then(|| text.to_owned())
+    })
 }
 
 fn tool_report(update: &Value) -> Option<ToolReport> {
@@ -1072,6 +1127,7 @@ pub fn update(update: &Value) -> Update {
             _ => Update::Ignored,
         },
         Some("session_info_update") => session_title(update).map_or(Update::Ignored, Update::Title),
+        Some("prompt_suggestions_update") => Update::Suggestion(suggestion(update)),
         Some("current_mode_update") => update["currentModeId"]
             .as_str()
             .map_or(Update::Ignored, |id| Update::Mode(id.to_owned())),

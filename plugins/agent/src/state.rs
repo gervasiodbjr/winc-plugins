@@ -14,11 +14,14 @@ use crate::acp::{
     ToolReport,
 };
 use crate::agents::{AgentInfo, DEFAULT_AGENT};
+use crate::ask::Question;
 use crate::chats::Chats;
 use crate::pictures::{Pic, Pictures};
 use crate::review::{Before, Change};
 use crate::store::{Custom, Memory};
-use crate::subagents::{Owner, Subagent};
+pub use crate::subagents::Owner;
+use crate::subagents::Subagent;
+use crate::text::{STATUS_ANSWER, STATUS_APPROVAL};
 use crate::winc::Position;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -255,6 +258,7 @@ pub enum Confirm {
 }
 
 /// An image that the user attached to the message being written.
+#[derive(Clone)]
 pub struct Attachment {
     pub id: u64,
     /// The number that the text of the message names the image by.
@@ -269,6 +273,7 @@ pub struct Attachment {
 }
 
 /// Code that the user added from an editor to the message being written.
+#[derive(Clone)]
 pub struct ContextItem {
     pub id: u64,
     /// The identifier of the document in Winc.
@@ -291,6 +296,8 @@ pub struct ContextItem {
 /// A message typed during a turn that is not sent yet.
 pub struct Queued {
     pub id: u64,
+    /// Whether the message is on its way into the running turn.
+    pub steering: bool,
     pub text: String,
     pub images: Vec<Attachment>,
     pub context: Vec<ContextItem>,
@@ -371,6 +378,8 @@ pub struct State {
     pub resume: Option<HistoryEntry>,
     /// Whether `resume` is an automatic startup/workspace restore that should fall back silently.
     pub auto_resume: bool,
+    /// Whether the user asked for a new chat here, so that a chosen agent starts one too.
+    pub fresh: bool,
     /// The id of the chosen agent.
     pub provider: String,
     /// The agents of the picker.
@@ -473,14 +482,14 @@ pub struct State {
     /// The images of the chat that Winc holds.
     pub pictures: Pictures,
     pub prompting: bool,
-    /// Counts the turns started, so that the watcher of an old turn ends.
+    /// Counts the turns started.
     pub turn: u64,
     /// The index in `tools` of the first tool call of the running turn.
     pub turn_tools: usize,
-    /// When the agent last sent text or a tool call in the running turn.
-    pub last_activity: Instant,
-    /// Whether nothing is arriving from the agent in the running turn.
-    pub quiet: bool,
+    /// The questions of the agent that wait for the user.
+    pub questions: Vec<Question>,
+    /// The message that the agent suggests to send next.
+    pub suggestion: Option<String>,
     /// The messages typed during a turn, in the order they are sent.
     pub queue: Vec<Queued>,
     /// The queued message to send as soon as the agent is ready and idle, even when the others
@@ -513,6 +522,7 @@ impl State {
             unseen: false,
             resume: None,
             auto_resume: false,
+            fresh: false,
             provider: DEFAULT_AGENT.to_owned(),
             agents: Vec::new(),
             picking: false,
@@ -573,8 +583,8 @@ impl State {
             prompting: false,
             turn: 0,
             turn_tools: 0,
-            last_activity: Instant::now(),
-            quiet: false,
+            questions: Vec::new(),
+            suggestion: None,
             queue: Vec::new(),
             send_now: None,
             paused: 0,
@@ -619,8 +629,23 @@ impl State {
         text: &str,
         thought: bool,
     ) -> (u64, bool) {
-        if let Some(last) = self.items_of(owner).last_mut() {
-            match last {
+        // A message of the user or a notice may arrive while the agent writes.
+        let between = |item: &Item| {
+            matches!(
+                item,
+                Item::User(_)
+                    | Item::Context(_)
+                    | Item::Image { user: true, .. }
+                    | Item::Notice { .. }
+            )
+        };
+        let items = self.items_of(owner);
+        let last = match message {
+            Some(_) => items.iter().rposition(|item| !between(item)),
+            None => items.len().checked_sub(1),
+        };
+        if let Some(last) = last {
+            match &mut items[last] {
                 Item::Agent {
                     id,
                     message: at,
@@ -755,6 +780,7 @@ impl State {
         self.subagents.clear();
         self.tools.clear();
         self.terminals.clear();
+        self.suggestion = None;
         self.queue.clear();
         self.send_now = None;
         self.paused = 0;
@@ -771,7 +797,6 @@ impl State {
             self.paused = self.next_id;
         }
         self.prompting = false;
-        self.quiet = false;
         self.stop_sent = None;
         self.take_waiting(None)
     }
@@ -793,6 +818,13 @@ impl State {
         self.working() || !self.queue.is_empty()
     }
 
+    /// The name that the user gave the session that the chat holds or is about to open.
+    pub fn name(&self) -> Option<&str> {
+        let resuming = self.resume.as_ref().map(|entry| &entry.id);
+        let id = self.session.as_ref().or(resuming)?;
+        self.memory.name(&self.provider, id)
+    }
+
     /// Whether the user has chosen the agent `id`. The default agent counts once it is started.
     pub fn chosen(&self, id: &str) -> bool {
         self.provider == id && self.memory.provider.is_some()
@@ -804,9 +836,15 @@ impl State {
         self.settings.concise && self.viewing.is_none()
     }
 
-    /// Whether a permission request waits for the user.
-    pub fn waiting_approval(&self) -> bool {
-        self.tools.iter().any(|tool| tool.prompt.is_some())
+    /// The name of the text that says what the agent waits for, `None` when it does not wait for
+    /// the user.
+    pub fn waiting(&self) -> Option<&'static str> {
+        if self.tools.iter().any(|tool| tool.prompt.is_some()) {
+            Some(STATUS_APPROVAL)
+        } else {
+            let asks = self.questions.iter().any(|question| question.blocks);
+            asks.then_some(STATUS_ANSWER)
+        }
     }
 
     /// Whether the chat shows messages or tool calls of the agent or the user.
@@ -850,6 +888,7 @@ impl State {
         self.next_id += 1;
         self.queue.push(Queued {
             id: self.next_id,
+            steering: false,
             text,
             images,
             context,
@@ -865,7 +904,9 @@ impl State {
             .take()
             .and_then(|id| self.queue.iter().position(|queued| queued.id == id));
         let paused = self.paused;
-        let at = chosen.or_else(|| self.queue.iter().position(|queued| queued.id > paused))?;
+        let mut queue = self.queue.iter();
+        let at =
+            chosen.or_else(|| queue.position(|queued| queued.id > paused && !queued.steering))?;
         Some(self.queue.remove(at))
     }
 
@@ -905,9 +946,12 @@ impl State {
         self.pictures.retain(|key| used.contains(key));
     }
 
-    /// Takes the requests of a session that wait for the user and marks them cancelled. Its tool
+    /// Takes the requests of a session that wait for the user and marks them cancelled. The
+    /// questions that its agent waits for are cancelled at once. Its tool
     /// calls that have not finished are marked cancelled too.
     pub fn take_waiting(&mut self, owner: Owner) -> Vec<Sender<Option<String>>> {
+        self.questions
+            .retain(|question| question.owner != owner || !question.blocks);
         let mut waiting = Vec::new();
         for tool in self.tools.iter_mut().filter(|tool| tool.owner == owner) {
             waiting.extend(tool.prompt.take().map(|prompt| prompt.answer));

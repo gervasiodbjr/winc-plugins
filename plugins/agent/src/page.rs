@@ -1,5 +1,6 @@
 //! The nodes of the Agent page and the messages that draw and update them.
 
+mod ask;
 mod background;
 mod chat;
 mod composer;
@@ -30,20 +31,20 @@ use crate::store::Custom;
 use crate::text::*;
 use crate::winc;
 
+use self::ask::ask_node;
 use self::background::message_parts;
-pub use self::chat::{animating, tick_node, unused};
+pub use self::chat::{animating, tick_node, unused, working_line};
 use self::chat::{
     center_shown, chat_compact, chat_empty, chat_id, chat_node, text_node, thinking_node,
-    working_line,
 };
 pub use self::chat::{show_earlier, show_latest};
 pub use self::composer::{BYPASS, bypass_entry};
 use self::composer::{actions_node, composer_node, input_look, input_node};
-pub use self::composer::{composer_open, composer_writable};
+pub use self::composer::{can_steer, composer_open, composer_writable, suggestion};
 use self::context::context_nodes;
 use self::dock::{confirm_overlay, dock_node, question};
 pub use self::head::custom_setup_shown;
-use self::head::{center_node, head_node, save_node};
+use self::head::{center_node, head_node, panel_width, save_node, share, tab_text, text_width};
 pub use self::images::release as release_images;
 use self::images::{attachments_node, message_image, queued_images, tool_images};
 use self::servers::{server_nodes, servers_node};
@@ -58,6 +59,7 @@ pub const FILTER: &str = "filter";
 pub const CUSTOM_NAME: &str = "customname";
 pub const CUSTOM_COMMAND: &str = "customcmd";
 pub const CUSTOM_ARGS: &str = "customargs";
+pub const CUSTOM_ENV: &str = "customenv";
 pub const THINKING: &str = "thinking";
 pub const ERROR_DETAILS: &str = "errdetails";
 /// The titles of the chats.
@@ -84,7 +86,9 @@ const SPEED_ICONS: [&str; 3] = [
     "icons/speed-on.svg",
     "icons/speed-max.svg",
 ];
+const STEER_ICON: &str = "icons/steer.svg";
 const CLOSE_ICON: &str = "icons/close.svg";
+const RENAME_ICON: &str = "icons/rename.svg";
 const BACK_ICON: &str = "icons/back.svg";
 /// The link at the end of an earlier part of the chat.
 const LATEST: &str = "latest";
@@ -229,10 +233,10 @@ pub fn focus_input(ctx: &Ctx) {
     touch(ctx, &[]);
 }
 
-/// Brings the newest part of the chat back when a new request waits for approval.
+/// Brings the newest part of the chat back when a new request waits for the user.
 fn show_waiting(ctx: &Ctx) {
     let mut state = ctx.lock();
-    let waiting = state.waiting_approval();
+    let waiting = state.waiting().is_some();
     let new = !std::mem::replace(&mut state.waiting_shown, waiting) && waiting;
     if new && state.shown_end.take().is_some() {
         state.dirty.push(Dirty::Chat);
@@ -548,6 +552,11 @@ pub fn chat_title(state: &State) -> Option<&str> {
         })
     };
     state.session_title.as_deref().or_else(first)
+}
+
+/// The name that the user gave the chat, else its title.
+pub fn shown_title(state: &State) -> Option<&str> {
+    state.name().or_else(|| chat_title(state))
 }
 
 /// The text cut to the size of one node.

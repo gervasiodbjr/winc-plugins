@@ -20,10 +20,11 @@ when the agent is an npm package that is not installed and `npm` is not on the `
 the agents are cached on the host.
 The agents you have used come first, above a separator. **Add custom…** stays below the list. The search matches the
 names, and **No matching agents** shows when none does. An empty chat switches to the
-agent, and otherwise the agent opens in a new tab. Choose the close button, press **Escape** in the search box or choose the agent button
+agent, and otherwise the agent opens in a new tab. The agent continues its last chat of the folder,
+or shows the tab that has it. In a chat that you opened with **New chat** it starts a new one. Choose the close button, press **Escape** in the search box or choose the agent button
 again to return to the chat without switching.
 
-The **New chat** and **History** buttons stay in place in every state. They are dimmed while they
+The close, **New chat** and **History** buttons stay in place in every state. They are dimmed while they
 do not apply.
 
 **New chat** opens another chat in a new tab, unless the chat is still empty. With two or more chats
@@ -32,7 +33,9 @@ changes, and keeps working while you look at another. A tab shows **○** while 
 **●** when it waits for you, after a reply, a permission request or a failure. The close button at
 the right end of the tabs closes the chat that is shown and ends its agent. When a reply or a
 subagent is running or messages are queued it first asks in the chat, with what will be stopped or
-dropped above the buttons **Close chat** and **Cancel**. The tabs last until Winc closes or the folder changes, and
+dropped above the buttons **Close chat** and **Cancel**. A single chat has its close button left of
+**New chat**. Closing it ends the agent and shows the picker, and the next agent you choose starts a
+new chat. The tabs last until Winc closes or the folder changes, and
 closed chats stay in the history.
 
 The first time you open the panel it shows the picker, and nothing is downloaded or started until
@@ -54,24 +57,37 @@ the chat adds a notice that the agent starts a new chat and cannot see the messa
 
 ## Messages and commands
 
-While the agent has not sent anything yet, between its tool calls and whenever it goes quiet during
-a reply, the chat ends with a **Thinking** line with moving dots. It disappears as soon as text or
-a tool call arrives. Thoughts of the agent keep their own collapsible entry. While a thought is the
+While the agent works, the chat ends with a **Thinking** line. It stays while a reply arrives and
+goes away during a tool call and at the end of the turn. Thoughts of the agent keep their own collapsible entry. While a thought is the
 last entry and still streaming, its title is **Thinking** with moving dots in place of the line,
 and afterwards it reads **Thought**. The working line sits above any queued messages, so the
 queue stays last.
 
 The input stays enabled while the agent works, and its placeholder reads **Queue a follow-up…**,
-or **Waiting for approval** while a permission request is open. While the agent starts or asks you
+**Waiting for approval** while a permission request is open or **Waiting for your answer** while
+a question is open. While the agent starts or asks you
 to sign in, and after it failed, you can already write a message. It stays in the input, and
 **Send** works once the agent is ready.
 A message sent with **Enter** during a reply joins the queue and appears in the chat with the word
-**Queued** and two icon buttons at the right end, **Stop and send** and **Remove**. **Stop and send**
+**Queued** and icon buttons at the right end. **Add to the current reply** gives the message to the
+agent without stopping it, and the agent reads it after its current step. The button shows for agents
+that support this, such as Claude, Codex and OpenCode, and not for commands. **Stop and send**
 stops the current reply, waits for it to end and sends that message. When a reply ends normally,
 the queued messages are sent one at a time in order. **Stop** ends the reply with the notice
 **Stopped** and sends nothing, and the messages that are left say **Not sent**, each with a
 **Send now** button. A reply that ends with an error pauses them too. They stay paused
 when you send another message, until you choose **Send now**. Queued messages are dropped when you close the chat.
+
+When the agent asks a question, a card at the end of the chat shows its choices. A click on a choice
+answers. You can also type another answer and press **Enter**, or choose **Skip**. A card with several
+questions, or one that allows several choices, is sent with **Send**.
+
+After a reply, the empty input can show a message in gray that the agent suggests to send next.
+**Tab** puts it into the input, where you can change and send it. Claude suggests messages from the
+second reply on, which takes one more request per reply. The setting for prompt suggestions in Claude Code turns this off.
+
+**Up** in the empty input brings back your last message, and again the ones before it. **Down** goes
+to the newer ones and back to the empty input. Images and code of the message are not added again.
 
 A link to a file of the folder in a message opens the file, at its line when the link names one.
 
@@ -135,9 +151,9 @@ more.
 
 When the agent says it accepts images, an attach button appears left of the dropdowns beside
 **Send**. There are four ways to attach an image. Paste an image from the clipboard into the
-input. Drag image files from the file manager or the file tree onto the input. When the folder is on this
-machine, text files that you drop there are added like code, and other items add their path to the
-text, relative to the folder.
+input. Drag image files from the file manager or the file tree onto the input. Text files of the machine
+that holds the folder are added like code when you drop them there, and other items add their path to
+the text, relative to the folder. Files of an SSH host need a Winc version after 0.4.0.
 Choose the attach
 button to open the file chooser for PNG, JPEG, GIF and WebP files, where several files can be
 chosen. Or right-click an image file in the file tree, or its tab, and choose **Attach to Agent
@@ -173,6 +189,9 @@ cannot reopen chats and a **Back to history** button. If the agent cannot open t
 starts empty with a notice that it is a new one. Replayed
 file changes are shown on their tool calls but are not added to the list of changes under the
 chat. **New chat** always opens a fresh session.
+
+The pencil of a row gives the chat a name of your own, which its tab shows too. The name stays in the
+plugin. Leave it empty to return to the title of the agent.
 
 The delete button of a row asks first, then removes the chat from the agent and from the list. A
 chat that is open in a tab has no such button, and neither do the chats of an agent that lists its
@@ -250,15 +269,18 @@ CLI and your custom agents.
 
 Choose **Add custom…** to run a command of your own. It must speak the Agent Client Protocol on
 standard input and output. The panel shows a setup view with a **Command** box, an **Arguments** box
-that takes one argument per line, and a **Name** box. Without a name, the agent is called like the
-file of its command. **Save** stays dimmed while the command is empty and starts a new agent.
-You can add as many as you like. They show in the picker and match the search like the others, and
-are kept in the data folder of the plugin.
+that takes one argument per line, an **Environment** box that takes one `KEY=VALUE` per line, and a
+**Name** box. Without a name, the agent is called like the file of its command. **Save** stays
+dimmed while the command is empty and starts a new agent. You can add as many as you like. They
+show in the picker and match the search like the others, and are kept in the data folder of the
+plugin. The environment variables go to the agent process on this machine and in SSH, WSL and
+Docker workspaces; blank and invalid lines are left out, and a later name overrides an earlier one.
 
 An empty chat shows the command as a muted line. The **Edit** button in the picker, and below the
 command while the agent does not run, brings the setup view back. A new name keeps the chats, the
-history and the chosen model. A new command starts the agent of the chat you are in again and ends
-that chat, as the note says. Other chats with the agent use it the next time they connect.
+history and the chosen model. A different command, arguments or environment starts the agent of the
+chat you are in again and ends that chat, as the note says. Other chats with the agent use it the
+next time they connect.
 **Remove** first asks, then forgets the agent and its history in the plugin and ends its chats.
 
 ### MCP servers
@@ -293,8 +315,9 @@ why.
 
 The server `winc` is part of the plugin. It lets agents read the active document with its
 selections, a file with the changes that are not saved yet, the list of changes you have not kept
-or rejected, and the paths of all folders in the window. It only reads, only in the open folder, and
-only for folders on this machine.
+or rejected, and the paths of all folders in the window. It only reads, and only in the open folder.
+On an SSH host, in WSL and in a container it runs as a `sh` script that uses the connection of the
+plugin, so nothing is installed and no port is opened there.
 
 ### API keys
 
@@ -337,8 +360,8 @@ have one, which may cost more. Its icon is filled while fast mode is on. When th
 the right. Each shows only its current value, with the names of the agent in full, and hovering
 over it shows its name and value, such as Mode: Manual, with the description of the agent. A short
 description, such as the price of a model, also stands behind the name in the menu. The menus open upwards. A dropdown is
-left out when the agent offers no choice for it. In a narrow panel the dropdowns wrap, and
-**Send** keeps its place. When the
+left out when the agent offers no choice for it. In a narrow panel the values are cut
+so that the dropdowns stay in one line with **Send**. When the
 agent refuses a change, the chat says which setting failed. The
 plugin remembers the model, the thinking level and the speed for each agent and applies them in the next
 session and again when you load a past chat. The mode holds for one chat only, so a mode without
