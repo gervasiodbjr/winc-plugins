@@ -46,18 +46,18 @@
     "binaries": {
       "macos-arm64": {
         "url": "https://github.com/gervasiodbjr/winc-plugins/releases/download/v0.1.0/agent-macos-arm64.zip",
-        "sha256": "74c04648f914593247672340017df566f7a7d480565f49a13a6d5e276a1a3457",
-        "size": 843487
+        "sha256": "8c2ba9a0ad5129b6df5c3add9e3fe5020a8796c5904d8e982d4dab05e6d63e2b",
+        "size": 1123316
       },
       "macos-x64": {
-        "url": "https://github.com/gervasiodbjr/winc-plugins/releases/download/v0.1.0/agent-macos-x64.zip",
-        "sha256": "976489877f837112995c2a764cf2d6e3d1b003618eb35644c4e35d639105336c",
-        "size": 849292
+        "url": "https://github.com/DEEIX-AI/winc-plugins/releases/download/native-v1.1.10/agent-macos-x64.zip",
+        "sha256": "eb752497349c98d8d66a9aec92d002aa1dfda715c91b9592ef1831b9941e15a0",
+        "size": 1286826
       },
       "linux-arm64": {
-        "url": "https://github.com/gervasiodbjr/winc-plugins/releases/download/v0.1.0/agent-linux-arm64.zip",
-        "sha256": "2a50a34178e5e8c9cc933db963f0b46d8d7a3109a4c12095c1e930535c54747a",
-        "size": 875907
+        "url": "https://github.com/DEEIX-AI/winc-plugins/releases/download/native-v1.1.10/agent-linux-arm64.zip",
+        "sha256": "c29d295dd47764e70302d4bd9682cb2d8f3075b5876a5c2524cdc38e7b1e27d7",
+        "size": 1225736
       },
       "linux-x64": {
         "url": "https://github.com/DEEIX-AI/winc-plugins/releases/download/native-v1.1.10/agent-linux-x64.zip",
